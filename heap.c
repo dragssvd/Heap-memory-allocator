@@ -493,7 +493,7 @@ void* heap_malloc_aligned(size_t size)
     }
 
     //Pierwszy jest wolny
-    if(currmemchunk->prev==NULL)
+    if(currmemchunk->prev==NULL && currmemchunk->free==1 && currmemchunk->next!=NULL)
     {
         void* nextchunk=(char*)currmemchunk->next;
 
@@ -529,7 +529,7 @@ void* heap_malloc_aligned(size_t size)
 
         if((char*)nextchunk-((char*)newmemchunk+newmemchunk->size+2*FENCE+ sizeof(struct memory_chunk_t))>(long)sizeof(struct memory_chunk_t))
         {
-            struct memory_chunk_t* freechunk=(struct memory_chunk_t*)((char*)newmemchunk+ sizeof(struct memory_chunk_t)+2*FENCE);
+            struct memory_chunk_t* freechunk=(struct memory_chunk_t*)((char*)newmemchunk+ sizeof(struct memory_chunk_t)+newmemchunk->size+2*FENCE);
             freechunk->next=nextchunk;
             freechunk->prev=newmemchunk;
             newmemchunk->next=freechunk;
@@ -588,7 +588,6 @@ void* heap_malloc_aligned(size_t size)
             count_sum(freememchunk);
 
             newmemchunk->prev=freememchunk;
-            count_sum(newmemchunk);
 
             currmemchunk->next=freememchunk;
             count_sum(currmemchunk);
@@ -599,7 +598,6 @@ void* heap_malloc_aligned(size_t size)
             count_sum(currmemchunk);
 
             newmemchunk->prev=currmemchunk;
-            count_sum(newmemchunk);
         }
 
         newmemchunk->size=size;
@@ -643,7 +641,6 @@ void* heap_malloc_aligned(size_t size)
         count_sum(front_freememchunk);
 
         newmemchunk->prev=front_freememchunk;
-        count_sum(newmemchunk);
 
         tmp_chunk.prev->next=front_freememchunk;
         count_sum(tmp_chunk.prev);
@@ -651,10 +648,8 @@ void* heap_malloc_aligned(size_t size)
     else
     {
         tmp_chunk.prev->next=newmemchunk;
-        count_sum(tmp_chunk.prev->next);
 
         newmemchunk->prev=tmp_chunk.prev;
-        count_sum(newmemchunk);
     }
 
     //Jeśli zmieści się WOLNY blok ZA aligned:
@@ -672,7 +667,6 @@ void* heap_malloc_aligned(size_t size)
         count_sum(back_freememchunk);
 
         newmemchunk->next=back_freememchunk;
-        count_sum(newmemchunk);
 
         tmp_chunk.next->prev=back_freememchunk;
         count_sum(tmp_chunk.next);
@@ -682,7 +676,6 @@ void* heap_malloc_aligned(size_t size)
         newmemchunk->next=tmp_chunk.next;
         tmp_chunk.next->prev=newmemchunk;
         count_sum(tmp_chunk.next);
-        count_sum(newmemchunk);
     }
 
     newmemchunk->size=size;

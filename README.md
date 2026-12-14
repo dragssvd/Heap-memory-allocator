@@ -1,39 +1,79 @@
-# **Custom Heap Memory Manager**
+# Custom Heap Memory Allocator in C
 
-A lightweight implementation of a custom memory allocator replicating the behavior of `malloc`, `calloc`, `realloc`, and `free`.  
-The project provides full heap management, integrity checking, fence protection, and page-aligned allocation — all built on top of a simulated `sbrk()` (`custom_sbrk()`).
+[![CI](https://github.com/dragssvd/Heap-memory-allocator/actions/workflows/ci.yml/badge.svg)](https://github.com/dragssvd/Heap-memory-allocator/actions/workflows/ci.yml)
 
----
+A from-scratch replacement for `malloc`, `calloc`, `realloc` and `free`, plus page-aligned variants.
+It manages its own heap on top of an `sbrk`-style primitive and protects every block with
+**guard fences** and a **metadata checksum**, so buffer overflows and corrupted bookkeeping are detected instead of silently spreading.
+Written in pure C11 with no dependencies.
 
-## Overview
-This allocator manages its own heap divided into 4096-byte pages.  
-Each allocated block is wrapped in **control metadata** and **fences** to detect buffer overflows and memory corruption.  
-The system can dynamically grow the heap, validate its internal state, and reset itself to an uninitialized state.
+<p align="center"><img src="docs/heap_timeline.png" width="860" alt="Heap layout after each allocator call"></p>
 
----
+<sub>The layout above is real output: `make trace` runs the scenario in `tools/heap_trace.c` and prints every block after each call.
+It shows first-fit reuse of a hole, the slack left inside a reused block, coalescing of neighbouring free blocks,
+padding before a page-aligned block, and memory going back to the OS when the last block is freed.</sub>
 
-## Key Features
-- Custom implementations of:
-  - `heap_malloc`
-  - `heap_calloc`
-  - `heap_realloc`
-  - `heap_free`
-- Optional page-aligned allocation:
-  - `heap_malloc_aligned`
-  - `heap_calloc_aligned`
-  - `heap_realloc_aligned`
-- Automatic heap expansion (`custom_sbrk`)
-- Fence-based corruption detection
-- Pointer classification (`get_pointer_type`)
-- Heap integrity validation (`heap_validate`)
-- Query for largest allocated block
-- Full reset of the heap (`heap_clean`)
+## Block anatomy
 
----
-
-## Memory Layout
-Each user block is stored as:
 ```
-[Control Block][HEAD FENCE][User Data][TAIL FENCE]
+ control block (32 B)                         fence     user data (size B)      fence
+┌──────────┬──────────┬──────┬──────────┬────┬────────┬───────────────────────┬────────┐
+│ prev  *  │ next  *  │ size │ checksum │free│ # # # #│  pointer returned ──▶ │ # # # #│
+└──────────┴──────────┴──────┴──────────┴────┴────────┴───────────────────────┴────────┘
 ```
-Fences have fixed content and size to detect off-by-one errors and overflows.
+
+Blocks form a doubly linked list in address order. A write one byte before or after the user's buffer
+lands in a fence. A stray write into the control block breaks its checksum. `heap_validate()` reports both.
+
+## API
+
+| Function | Behaviour |
+|---|---|
+| `heap_setup()` / `heap_clean()` | Initialise the heap / return all memory and reset |
+| `heap_malloc`, `heap_calloc`, `heap_realloc`, `heap_free` | Standard semantics (`realloc(p, 0)` frees, `realloc(NULL, n)` allocates) |
+| `heap_malloc_aligned`, `heap_calloc_aligned`, `heap_realloc_aligned` | User pointer starts on a 4096-byte page boundary |
+| `heap_validate()` | `0` OK, `1` fence damaged, `2` heap not initialised, `3` control block corrupted |
+| `get_pointer_type(p)` | Classifies any pointer: valid, inside data, inside fences, control block, unallocated, null |
+| `heap_get_largest_used_block_size()` | Largest live allocation (0 if the heap is corrupted) |
+
+## Design
+
+- **First fit** over the block list. A reused free block is not split, so a smaller request leaves slack inside it (hatched in the figure).
+- **Coalescing** merges a freed block with free neighbours on both sides.
+- **Shrinking:** freeing the last block returns the trailing memory with a negative `sbrk`, so an empty heap holds 0 bytes.
+- **In-place `realloc`** grows or shrinks into the following free space, or extends the heap when the block is last. It only moves the data when it has to.
+- **Aligned allocation** finds the next page boundary that fits and fills the gap before and after the block with free blocks, so padding stays reusable.
+- `custom_sbrk()` ([custom_unistd.c](custom_unistd.c)) simulates the program break inside a 64 MB page-aligned arena. It keeps the allocator portable and makes the tests deterministic.
+
+## Testing
+
+```bash
+make test       # unit tests + randomized stress tests
+make sanitize   # same tests under AddressSanitizer + UndefinedBehaviorSanitizer
+make trace      # print the heap layout for the scenario in the figure
+```
+
+[tests/test_heap.c](tests/test_heap.c) holds 13 tests (46 checks):
+- **Correctness:** pointer classification, fence and checksum corruption detection, hole reuse, coalescing, memory returned to the OS, `calloc` zeroing, `realloc` moving data intact, page alignment.
+- **Randomized stress:** two tests of 20,000 random `malloc`/`realloc`/`free` operations each, one of them mixing in aligned allocations.
+  Every live block holds a known byte pattern, and the whole heap is checked after every step: `heap_validate()`, plus a stricter check that blocks are ordered, linked both ways and never overlap.
+
+CI builds and runs everything with GCC and Clang on Ubuntu.
+
+### Bugs found by the test suite (fixed)
+
+- `heap_malloc_aligned` dereferenced NULL when the heap held exactly one block (found by UBSan).
+- When splitting the space after a new aligned block, the free remainder was placed without adding the block's data size, so its header landed inside user data.
+  The randomized stress test caught this as corrupted payloads; `heap_validate()` alone did not.
+- Checksums were computed on half-initialised headers in the aligned path. The result was harmless because each checksum was recomputed later, but it read stale memory.
+
+## Known limitations
+
+- Control blocks are packed straight after user data, so they are not always 8-byte aligned. x86-64 and ARM64 tolerate this, but it is undefined behaviour in C, so the sanitizer build disables the alignment check.
+  The fix is to round block sizes up to 8 bytes.
+- First fit is O(n) in the number of blocks, and there is no block splitting.
+- Not thread-safe: there is one global heap and no lock.
+- Sizes go through `int` casts, which caps a single request at about 64 MB (the arena size).
+
+---
+*Written as a university project at Lodz University of Technology, later extended with tests, tooling and fixes.*
