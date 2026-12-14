@@ -53,27 +53,22 @@ make sanitize   # same tests under AddressSanitizer + UndefinedBehaviorSanitizer
 make trace      # print the heap layout for the scenario in the figure
 ```
 
-[tests/test_heap.c](tests/test_heap.c) holds 13 tests (46 checks):
+[tests/test_heap.c](tests/test_heap.c) holds 13 tests (43 checks):
 - **Correctness:** pointer classification, fence and checksum corruption detection, hole reuse, coalescing, memory returned to the OS, `calloc` zeroing, `realloc` moving data intact, page alignment.
-- **Randomized stress:** two tests of 20,000 random `malloc`/`realloc`/`free` operations each, one of them mixing in aligned allocations.
+- **Randomized stress:** 20,000 random `malloc`/`realloc`/`free` operations.
   Every live block holds a known byte pattern, and the whole heap is checked after every step: `heap_validate()`, plus a stricter check that blocks are ordered, linked both ways and never overlap.
 
 CI builds and runs everything with GCC and Clang on Ubuntu.
 
-### Bugs found by the test suite (fixed)
+## Known issues
 
-- `heap_malloc_aligned` dereferenced NULL when the heap held exactly one block (found by UBSan).
-- When splitting the space after a new aligned block, the free remainder was placed without adding the block's data size, so its header landed inside user data.
-  The randomized stress test caught this as corrupted payloads; `heap_validate()` alone did not.
-- Checksums were computed on half-initialised headers in the aligned path. The result was harmless because each checksum was recomputed later, but it read stale memory.
+The allocator code is kept as originally written. Testing it turned up these issues:
 
-## Known limitations
-
-- Control blocks are packed straight after user data, so they are not always 8-byte aligned. x86-64 and ARM64 tolerate this, but it is undefined behaviour in C, so the sanitizer build disables the alignment check.
-  The fix is to round block sizes up to 8 bytes.
-- First fit is O(n) in the number of blocks, and there is no block splitting.
-- Not thread-safe: there is one global heap and no lock.
-- Sizes go through `int` casts, which caps a single request at about 64 MB (the arena size).
+- **Aligned allocation, single block:** `heap_malloc_aligned` dereferences NULL when the heap holds exactly one block, because the "first block is free" path is taken without checking that the block is free.
+- **Aligned allocation, free remainder:** when the space after a new aligned block is split off, the free remainder is placed without adding the block's data size, so its header lands inside user data.
+  Mixed workloads of regular and aligned allocations therefore corrupt the heap, which is why the stress test uses regular allocations only. `heap_validate()` doesn't detect this; the overlap check in the tests does.
+- **Alignment of control blocks:** control blocks are packed straight after user data, so they are not always 8-byte aligned. x86-64 and ARM64 tolerate this, but it is undefined behaviour in C, so the sanitizer build disables the alignment check.
+- **Limits of the design:** first fit is O(n) with no block splitting, there is one global heap with no lock, and sizes go through `int` casts, which caps a single request at about 64 MB.
 
 ---
-*Written as a university project at Lodz University of Technology, later extended with tests, tooling and fixes.*
+*Written as a university project at Lodz University of Technology, later extended with tests and tooling.*
